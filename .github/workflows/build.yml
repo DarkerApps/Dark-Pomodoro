@@ -1,7 +1,11 @@
-name: Build Offline Signed APK
+name: Build Nox Focus Signed APK
 
 on:
   workflow_dispatch:
+
+env:
+  KS_ALIAS: android
+  RUN_NUMBER: ${{ github.run_number }}
 
 jobs:
   build:
@@ -188,21 +192,44 @@ jobs:
           node build-offline-assets.mjs
           ls -la "$GITHUB_WORKSPACE/offline-app/app/src/main/assets/"
 
-      - name: Generate Private Signing Keystore
+      - name: Prepare signing keys
+        env:
+          SECRET_KS_PASS: ${{ secrets.KS_PASS }}
+          SECRET_KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          keytool -genkeypair -v \
-            -keystore android.keystore \
-            -alias android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass android123 \
-            -keypass android123 \
-            -dname "CN=Dark Pomodoro, OU=App, O=Priyam Rai, L=Lucknow, S=UP, C=IN"
+          set -e
+          KS_DIR="$RUNNER_TEMP/ks"
+          mkdir -p "$KS_DIR"
+          KS="$KS_DIR/android.keystore"
+          if [ -n "$SECRET_KEYSTORE_B64" ] && [ -n "$SECRET_KS_PASS" ]; then
+            echo "$SECRET_KEYSTORE_B64" | base64 -d > "$KS"
+            KS_PASS="$SECRET_KS_PASS"
+            echo "NEW_KEYS=false" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Secrets KS_PASS and KEYSTORE_B64 not both set. Creating NEW signing keys. Download the artifact named SECRETS-TO-COPY and save both values as repository secrets."
+            KS_PASS="$(head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)"
+            echo "::add-mask::$KS_PASS"
+            keytool -genkeypair -keystore "$KS" -alias "$KS_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KS_PASS" -keypass "$KS_PASS" -dname "CN=Priyam Rai, O=Nox, C=IN" > /dev/null 2>&1
+            mkdir -p secrets-to-copy
+            printf '%s' "$KS_PASS" > secrets-to-copy/KS_PASS.txt
+            base64 -w0 "$KS" > secrets-to-copy/KEYSTORE_B64.txt
+            echo "NEW_KEYS=true" >> "$GITHUB_ENV"
+          fi
+          echo "KS_PASS=$KS_PASS" >> "$GITHUB_ENV"
+          echo "KS_FILE=$KS" >> "$GITHUB_ENV"
+
+      - name: SECRETS-TO-COPY
+        if: env.NEW_KEYS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SECRETS-TO-COPY
+          path: secrets-to-copy
+          retention-days: 1
 
       - name: Create Offline Android Project
         run: |
-          mkdir -p offline-app/app/src/main/java/com/captanprice/midnightfocus
+          mkdir -p offline-app/app/src/main/java/com/priyamrai/noxfocus
           mkdir -p offline-app/app/src/main/res/values
           mkdir -p offline-app/app/src/main/res/mipmap-xxxhdpi
 
@@ -296,7 +323,7 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = "DarkPomodoroOffline"
+          rootProject.name = "NoxFocus"
           include ':app'
           EOF
 
@@ -317,24 +344,26 @@ jobs:
               id 'com.android.application'
           }
 
+          def runNumber = Integer.parseInt(System.getenv('RUN_NUMBER') ?: '1')
+
           android {
-              namespace 'com.captanprice.midnightfocus'
+              namespace 'com.priyamrai.noxfocus'
               compileSdk 35
 
               defaultConfig {
-                  applicationId "com.captanprice.midnightfocus"
+                  applicationId "com.priyamrai.noxfocus"
                   minSdk 23
                   targetSdk 35
-                  versionCode 1
-                  versionName "1.0.0"
+                  versionCode runNumber
+                  versionName "1.0." + runNumber
               }
 
               signingConfigs {
                   release {
-                      storeFile file("../../android.keystore")
-                      storePassword "android123"
-                      keyAlias "android"
-                      keyPassword "android123"
+                      storeFile file(System.getenv('KS_FILE'))
+                      storePassword System.getenv('KS_PASS')
+                      keyAlias System.getenv('KS_ALIAS')
+                      keyPassword System.getenv('KS_PASS')
                   }
               }
 
@@ -374,7 +403,7 @@ jobs:
               <application
                   android:allowBackup="true"
                   android:icon="@mipmap/ic_launcher"
-                  android:label="Dark Pomodoro"
+                  android:label="Nox Focus"
                   android:supportsRtl="true"
                   android:theme="@style/AppTheme">
 
@@ -392,8 +421,8 @@ jobs:
           </manifest>
           EOF
 
-          cat << 'EOF' > offline-app/app/src/main/java/com/captanprice/midnightfocus/MainActivity.java
-          package com.captanprice.midnightfocus;
+          cat << 'EOF' > offline-app/app/src/main/java/com/priyamrai/noxfocus/MainActivity.java
+          package com.priyamrai.noxfocus;
 
           import android.app.Activity;
           import android.graphics.Color;
@@ -474,14 +503,13 @@ jobs:
           cd offline-app
           gradle assembleRelease --no-daemon
 
-      - name: Package Offline APK & Keystore
+      - name: Package Nox Focus APK
         run: |
           mkdir -p release-files
-          cp offline-app/app/build/outputs/apk/release/app-release.apk release-files/Dark-Pomodoro-Offline.apk
-          cp android.keystore release-files/
+          cp offline-app/app/build/outputs/apk/release/app-release.apk release-files/NoxFocus.apk
 
-      - name: Upload Offline APK Package
+      - name: Upload Nox Focus APK
         uses: actions/upload-artifact@v4
         with:
-          name: Dark-Pomodoro-Offline-APK
+          name: NoxFocus-APK
           path: release-files/
